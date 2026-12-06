@@ -1,0 +1,1066 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+    <title>3D VR 霓虹極速賽車 | Three.js VR Racing</title>
+
+    <!-- ===== PWA ===== -->
+    <link rel="manifest" href="manifest.json">
+    <meta name="theme-color" content="#050510">
+    <meta name="description" content="第一人稱 3D VR 霓虹賽車遊戲，支援 360° 全景、陀螺儀與 Cardboard 雙眼分屏，可離線遊玩。">
+    <meta name="mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <meta name="apple-mobile-web-app-title" content="霓虹極速">
+    <link rel="icon" type="image/png" sizes="32x32" href="icons/favicon-32.png">
+    <link rel="apple-touch-icon" href="icons/icon-180.png">
+    <link rel="apple-touch-icon" sizes="152x152" href="icons/icon-152.png">
+    <link rel="apple-touch-icon" sizes="180x180" href="icons/icon-180.png">
+
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/tone/14.8.49/Tone.js"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@400;700;900&family=Noto+Sans+TC:wght@400;700&display=swap" rel="stylesheet">
+
+    <style>
+        :root {
+            /* 安全區域 (瀏海 / 圓角 / Home 指示條) */
+            --sat: env(safe-area-inset-top, 0px);
+            --sar: env(safe-area-inset-right, 0px);
+            --sab: env(safe-area-inset-bottom, 0px);
+            --sal: env(safe-area-inset-left, 0px);
+            /* RWD：依視窗短邊自動縮放的尺寸 */
+            --pad: clamp(8px, 2vmin, 20px);
+            --btn-lg: clamp(60px, 17vmin, 104px);
+            --btn-md: clamp(52px, 14vmin, 88px);
+        }
+        html, body {
+            margin: 0;
+            width: 100%;
+            height: 100%;
+            height: 100dvh;
+            overflow: hidden;
+            overscroll-behavior: none;
+            background-color: #050510;
+            font-family: 'Orbitron', 'Noto Sans TC', sans-serif;
+            user-select: none;
+            -webkit-user-select: none;
+            -webkit-touch-callout: none;
+            -webkit-tap-highlight-color: transparent;
+        }
+        #canvas-container { touch-action: none; }
+        canvas { display: block; width: 100%; height: 100%; touch-action: none; }
+
+        .neon-text-cyan { text-shadow: 0 0 10px rgba(0,243,255,.8), 0 0 20px rgba(0,243,255,.5); }
+        .neon-text-pink { text-shadow: 0 0 10px rgba(255,0,128,.8), 0 0 20px rgba(255,0,128,.5); }
+        .neon-box {
+            box-shadow: 0 0 15px rgba(0,243,255,.3), inset 0 0 10px rgba(0,243,255,.2);
+            border: 1px solid rgba(0,243,255,.5);
+        }
+        .glass-panel {
+            background: rgba(10,15,30,.75);
+            backdrop-filter: blur(8px);
+            -webkit-backdrop-filter: blur(8px);
+        }
+        .touch-btn { touch-action: none; }
+        .touch-btn:active { transform: scale(.92); background: rgba(0,243,255,.4); }
+
+        #speed-lines {
+            background: radial-gradient(circle, transparent 50%, rgba(0,243,255,.15) 100%);
+            pointer-events: none;
+            opacity: 0;
+            transition: opacity .2s;
+        }
+
+        /* ===== RWD 版面 ===== */
+        #hud-top {
+            padding: calc(var(--pad) + var(--sat)) calc(var(--pad) + var(--sar)) var(--pad) calc(var(--pad) + var(--sal));
+        }
+        #controls-hud {
+            padding: 0 calc(var(--pad) + var(--sar)) calc(var(--pad) + var(--sab)) calc(var(--pad) + var(--sal));
+        }
+        #touch-left, #touch-right { width: var(--btn-lg); height: var(--btn-lg); }
+        #touch-boost { width: var(--btn-md); height: var(--btn-md); }
+        #touch-left svg, #touch-right svg { width: 45%; height: 45%; }
+
+        #score-display, #speed-display { font-size: clamp(1.25rem, 4.2vmin, 2rem); }
+
+        #menu-card {
+            max-height: calc(100dvh - 2rem);
+            overflow-y: auto;
+            -webkit-overflow-scrolling: touch;
+        }
+
+        /* 橫向手機 (高度很矮)：壓縮 HUD 與選單 */
+        @media (max-height: 480px) {
+            #menu-card { padding: 12px 18px; }
+            #menu-title { font-size: 1.5rem; margin-bottom: 2px; }
+            #menu-subtitle { margin-bottom: 8px; font-size: .75rem; }
+            #howto { display: none; }
+            #hud-top .btn-label { display: none; }
+        }
+        /* 觸控裝置不需要鍵盤提示 */
+        @media (hover: none) and (pointer: coarse) {
+            #desktop-hint { display: none !important; }
+            .kbd-only { display: none; }
+        }
+        /* 桌機：滑鼠裝置隱藏觸控按鈕以外的多餘裝飾仍保留觸控按鈕，方便觸控螢幕筆電 */
+        #offline-badge { top: calc(var(--sat) + 4.2rem); }
+    </style>
+</head>
+<body class="text-white relative">
+
+    <!-- 3D 畫布容器 -->
+    <div id="canvas-container" class="fixed inset-0 z-0"></div>
+
+    <!-- 速度光暈覆蓋層 -->
+    <div id="speed-lines" class="fixed inset-0 z-10"></div>
+
+    <!-- 頂部 HUD -->
+    <div id="hud-top" class="fixed top-0 left-0 right-0 z-20 flex justify-between items-start gap-2 pointer-events-none">
+        <div class="glass-panel neon-box rounded-xl p-2 sm:p-3 md:p-4 flex gap-3 sm:gap-6 md:gap-8">
+            <div>
+                <div class="text-[10px] sm:text-xs text-cyan-400 tracking-wider">SCORE 得分</div>
+                <div id="score-display" class="font-black neon-text-cyan">00000</div>
+            </div>
+            <div>
+                <div class="text-[10px] sm:text-xs text-pink-400 tracking-wider">SPEED 時速</div>
+                <div class="font-black neon-text-pink">
+                    <span id="speed-display">0</span> <span class="text-[10px] sm:text-xs font-normal">KM/H</span>
+                </div>
+            </div>
+        </div>
+
+        <div class="flex flex-row flex-wrap justify-end gap-1.5 sm:gap-2 pointer-events-auto max-w-[60%]">
+            <button id="btn-install" class="hidden glass-panel neon-box hover:bg-emerald-900/50 text-emerald-300 px-2.5 py-2 rounded-lg text-xs md:text-sm font-bold items-center gap-1.5 transition cursor-pointer" aria-label="安裝 App">
+                <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 3v12m0 0l-4-4m4 4l4-4M4 17v2a2 2 0 002 2h12a2 2 0 002-2v-2"></path></svg>
+                <span class="btn-label">安裝</span>
+            </button>
+            <button id="btn-stereo-vr" class="glass-panel neon-box hover:bg-cyan-900/50 text-cyan-300 px-2.5 py-2 rounded-lg text-xs md:text-sm font-bold flex items-center gap-1.5 transition cursor-pointer" aria-label="VR 雙眼分屏">
+                <svg class="w-5 h-5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"></path><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z"></path></svg>
+                <span class="btn-label">VR 雙眼分屏: 關</span>
+            </button>
+            <button id="btn-gyro" class="glass-panel neon-box hover:bg-purple-900/50 text-purple-300 px-2.5 py-2 rounded-lg text-xs md:text-sm font-bold flex items-center gap-1.5 transition cursor-pointer" aria-label="體感全景">
+                <svg class="w-5 h-5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"></path></svg>
+                <span class="btn-label">體感全景: 關</span>
+            </button>
+            <button id="btn-reset-view" class="glass-panel neon-box hover:bg-pink-900/50 text-pink-300 px-2.5 py-2 rounded-lg text-xs md:text-sm font-bold transition cursor-pointer" aria-label="重置視角">
+                <span class="hidden sm:inline">重置視角</span><span class="sm:hidden">⌖</span>
+            </button>
+            <button id="btn-fs" class="glass-panel neon-box hover:bg-yellow-900/50 text-yellow-300 px-2.5 py-2 rounded-lg text-xs md:text-sm font-bold transition cursor-pointer" aria-label="全螢幕">⛶</button>
+        </div>
+    </div>
+
+    <!-- 離線狀態標籤 -->
+    <div id="offline-badge" class="hidden fixed left-1/2 -translate-x-1/2 z-40 glass-panel border border-yellow-400/70 text-yellow-300 px-3 py-1 rounded-full text-xs font-bold pointer-events-none">
+        ⚡ 離線模式
+    </div>
+
+    <!-- 提示訊息 -->
+    <div id="toast-msg" class="fixed left-1/2 transform -translate-x-1/2 z-50 glass-panel border border-cyan-400 text-cyan-200 px-5 py-2 rounded-full text-xs sm:text-sm font-bold opacity-0 transition-opacity duration-300 pointer-events-none text-center max-w-[90vw]" style="top: calc(var(--sat) + 6rem);">
+        提示訊息
+    </div>
+
+    <!-- 開始 / 結束選單 -->
+    <div id="menu-overlay" class="fixed inset-0 z-30 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4" style="padding-left: calc(1rem + var(--sal)); padding-right: calc(1rem + var(--sar));">
+        <div id="menu-card" class="glass-panel neon-box rounded-2xl p-5 sm:p-8 md:p-10 max-w-lg w-full text-center relative">
+            <div class="inline-block px-3 py-1 rounded-full bg-cyan-500/20 text-cyan-300 text-[10px] sm:text-xs font-bold tracking-widest mb-3 border border-cyan-500/40">
+                360° VR PANORAMA EXPERIENCE
+            </div>
+            <h1 id="menu-title" class="text-3xl md:text-5xl font-black mb-2 tracking-wider neon-text-cyan">
+                霓虹極速 VR
+            </h1>
+            <p id="menu-subtitle" class="text-gray-300 text-sm md:text-base mb-5">
+                第一人稱駕駛艙全景視角 • 閃避障礙物並挑戰極限速度
+            </p>
+
+            <div id="final-score-box" class="hidden mb-5 p-4 rounded-xl bg-pink-950/40 border border-pink-500/50">
+                <div class="text-xs text-pink-300">FINAL SCORE 最終得分</div>
+                <div id="final-score" class="text-4xl font-black text-pink-400 neon-text-pink mt-1">0</div>
+            </div>
+
+            <div id="howto" class="grid grid-cols-1 sm:grid-cols-2 gap-3 text-left text-xs text-gray-300 bg-black/40 p-4 rounded-xl mb-5 border border-white/10">
+                <div>
+                    <span class="text-cyan-400 font-bold block mb-1">🏎️ 賽車操控</span>
+                    <span class="kbd-only">• 鍵盤：<kbd class="bg-gray-800 px-1.5 py-0.5 rounded">A</kbd> <kbd class="bg-gray-800 px-1.5 py-0.5 rounded">D</kbd> 或 <kbd class="bg-gray-800 px-1.5 py-0.5 rounded">←</kbd> <kbd class="bg-gray-800 px-1.5 py-0.5 rounded">→</kbd> 轉向<br>
+                    • <kbd class="bg-gray-800 px-1.5 py-0.5 rounded">W</kbd>/<kbd class="bg-gray-800 px-1.5 py-0.5 rounded">↑</kbd> 氮氣加速，<kbd class="bg-gray-800 px-1.5 py-0.5 rounded">S</kbd>/<kbd class="bg-gray-800 px-1.5 py-0.5 rounded">↓</kbd> 煞車<br></span>
+                    • 手機：點擊螢幕下方左右按鈕與 NITRO
+                </div>
+                <div>
+                    <span class="text-pink-400 font-bold block mb-1">🥽 VR 全景視角</span>
+                    • 按住畫面拖曳可 360° 環顧<br>
+                    • 支援手機陀螺儀體感轉頭<br>
+                    • 支援 Cardboard 雙眼立體分屏
+                </div>
+            </div>
+
+            <button id="btn-start" class="w-full py-3 sm:py-4 rounded-xl bg-gradient-to-r from-cyan-500 to-blue-600 hover:from-cyan-400 hover:to-blue-500 text-white font-black text-base sm:text-lg tracking-widest shadow-lg shadow-cyan-500/40 transition transform hover:scale-[1.02] cursor-pointer">
+                啟動引擎 START ENGINE <span class="kbd-only">[SPACE]</span>
+            </button>
+        </div>
+    </div>
+
+    <!-- 底部觸控按鈕 -->
+    <div id="controls-hud" class="fixed bottom-0 left-0 right-0 z-20 flex justify-between items-end pointer-events-none">
+        <button id="touch-left" class="touch-btn pointer-events-auto rounded-full glass-panel neon-box flex items-center justify-center text-cyan-300 opacity-80 hover:opacity-100 transition cursor-pointer" aria-label="向左">
+            <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M15 19l-7-7 7-7"></path></svg>
+        </button>
+
+        <div id="desktop-hint" class="hidden lg:block glass-panel px-4 py-2 rounded-full text-xs text-gray-300 border border-white/10 mb-2">
+            🖱️ 按住畫面拖曳可 360° 環顧 | ⌨️ A / D 切換車道 | W 渦輪加速
+        </div>
+
+        <div class="flex gap-2 sm:gap-3 pointer-events-auto items-end">
+            <button id="touch-boost" class="touch-btn rounded-full glass-panel border border-pink-500/60 shadow-lg shadow-pink-500/20 flex flex-col items-center justify-center text-pink-400 opacity-85 hover:opacity-100 transition cursor-pointer" aria-label="氮氣加速">
+                <span class="text-xs font-black">NITRO</span>
+                <span class="text-[10px]">加速</span>
+            </button>
+            <button id="touch-right" class="touch-btn rounded-full glass-panel neon-box flex items-center justify-center text-cyan-300 opacity-80 hover:opacity-100 transition cursor-pointer" aria-label="向右">
+                <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M9 5l7 7-7 7"></path></svg>
+            </button>
+        </div>
+    </div>
+
+    <script>
+        /**
+         * 3D VR 霓虹極速賽車 (RWD + PWA 版)
+         */
+
+        // --- 全域變數 ---
+        let scene, camera, renderer;
+        let cockpitGroup, steeringWheel;
+        let roadGroup, gridHelper1, gridHelper2;
+        let skyDome;
+        let obstacles = [];
+        let energyOrbs = [];
+        let buildings = [];
+        let particles;
+        let sparkParticles = [];
+
+        const gameState = {
+            isPlaying: false,
+            isPaused: false,
+            isGameOver: false,
+            score: 0,
+            baseSpeed: 0.8,
+            currentSpeed: 0,
+            maxSpeed: 2.2,
+            carX: 0,
+            targetCarX: 0,
+            roadWidth: 14,
+            laneLimit: 5.5,
+            steerAngle: 0,
+            isStereoVR: false,
+            isGyroEnabled: false,
+            lon: 0, lat: 0,
+            targetLon: 0, targetLat: 0,
+            isDragging: false,
+            dragStartX: 0, dragStartY: 0,
+            dragStartLon: 0, dragStartLat: 0
+        };
+
+        const keys = { left: false, right: false, up: false, down: false };
+
+        let engineSynth, sfxSynth, audioInitialized = false;
+
+        // --- 音效 ---
+        async function initAudio() {
+            if (audioInitialized) return;
+            try {
+                await Tone.start();
+                engineSynth = new Tone.MonoSynth({
+                    oscillator: { type: "sawtooth" },
+                    filter: { Q: 2, type: "lowpass", rolloff: -24 },
+                    envelope: { attack: 0.1, decay: 0.2, sustain: 1.0, release: 0.5 },
+                    filterEnvelope: { attack: 0.1, decay: 0.2, sustain: 0.8, release: 0.5, baseFrequency: 60, octaves: 2 }
+                }).toDestination();
+                engineSynth.volume.value = -18;
+
+                sfxSynth = new Tone.PolySynth(Tone.Synth).toDestination();
+                sfxSynth.volume.value = -10;
+                audioInitialized = true;
+            } catch (e) {
+                console.warn("音效初始化略過:", e);
+            }
+        }
+
+        function playCollectSound() {
+            if (!audioInitialized) return;
+            sfxSynth.triggerAttackRelease(["C5", "E5", "G5"], "16n");
+        }
+
+        function playCrashSound() {
+            if (!audioInitialized) return;
+            sfxSynth.triggerAttackRelease(["C2", "F#2", "A#2"], "4n");
+            if (engineSynth) engineSynth.triggerRelease();
+        }
+
+        // --- 提示訊息 ---
+        function showToast(msg, ms = 2500) {
+            const toast = document.getElementById('toast-msg');
+            toast.textContent = msg;
+            toast.style.opacity = '1';
+            clearTimeout(toast.timer);
+            toast.timer = setTimeout(() => { toast.style.opacity = '0'; }, ms);
+        }
+
+        // --- 初始化 Three.js ---
+        function initThreeJS() {
+            const container = document.getElementById('canvas-container');
+
+            scene = new THREE.Scene();
+            scene.fog = new THREE.FogExp2(0x070718, 0.011);
+
+            camera = new THREE.PerspectiveCamera(getFov(), window.innerWidth / window.innerHeight, 0.1, 1000);
+
+            renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
+            renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            container.appendChild(renderer.domElement);
+
+            scene.add(new THREE.AmbientLight(0x404080, 1.5));
+
+            const dirLight = new THREE.DirectionalLight(0x00f3ff, 1.2);
+            dirLight.position.set(10, 30, 20);
+            scene.add(dirLight);
+
+            const pinkLight = new THREE.PointLight(0xff0080, 2, 50);
+            pinkLight.position.set(0, 5, -10);
+            scene.add(pinkLight);
+
+            createVRPanoramaSky();
+            createNeonRoad();
+            createCityEnvironment();
+            createVRCockpit();
+            createSpeedParticles();
+            setupEventListeners();
+        }
+
+        // 直向螢幕使用較大的 FOV，避免畫面過窄
+        function getFov() {
+            const aspect = window.innerWidth / window.innerHeight;
+            if (aspect < 0.75) return 105;
+            if (aspect < 1) return 95;
+            return 85;
+        }
+
+        // RWD：視窗尺寸 / 方向改變
+        function onResize() {
+            const w = window.innerWidth;
+            const h = window.innerHeight;
+            renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+            renderer.setSize(w, h);
+            camera.fov = gameState.isStereoVR ? 85 : getFov();
+            camera.aspect = gameState.isStereoVR ? (w / 2) / h : w / h;
+            camera.updateProjectionMatrix();
+        }
+
+        // --- 360 度全景天空球 ---
+        function createVRPanoramaSky() {
+            const canvas = document.createElement('canvas');
+            canvas.width = 1024;
+            canvas.height = 512;
+            const ctx = canvas.getContext('2d');
+
+            const grad = ctx.createLinearGradient(0, 0, 0, 512);
+            grad.addColorStop(0.0, '#02010a');
+            grad.addColorStop(0.45, '#120836');
+            grad.addColorStop(0.5, '#ff007f');
+            grad.addColorStop(0.55, '#09091e');
+            grad.addColorStop(1.0, '#02010a');
+            ctx.fillStyle = grad;
+            ctx.fillRect(0, 0, 1024, 512);
+
+            for (let i = 0; i < 800; i++) {
+                const x = Math.random() * 1024;
+                const y = Math.random() * 240;
+                const r = Math.random() * 1.5;
+                ctx.fillStyle = `rgba(255, 255, 255, ${Math.random()})`;
+                ctx.beginPath();
+                ctx.arc(x, y, r, 0, Math.PI * 2);
+                ctx.fill();
+            }
+
+            const sunGrad = ctx.createLinearGradient(0, 150, 0, 256);
+            sunGrad.addColorStop(0, '#ffea00');
+            sunGrad.addColorStop(1, '#ff0055');
+            ctx.fillStyle = sunGrad;
+            ctx.beginPath();
+            ctx.arc(512, 235, 45, 0, Math.PI * 2);
+            ctx.fill();
+
+            const skyTexture = new THREE.CanvasTexture(canvas);
+            const skyGeo = new THREE.SphereGeometry(450, 32, 32);
+            const skyMat = new THREE.MeshBasicMaterial({ map: skyTexture, side: THREE.BackSide, fog: false });
+            skyDome = new THREE.Mesh(skyGeo, skyMat);
+            skyDome.rotation.y = Math.PI / 2;
+            scene.add(skyDome);
+        }
+
+        // --- 霓虹賽道 ---
+        function createNeonRoad() {
+            roadGroup = new THREE.Group();
+            scene.add(roadGroup);
+
+            const roadGeo = new THREE.PlaneGeometry(gameState.roadWidth, 400);
+            const roadMat = new THREE.MeshStandardMaterial({ color: 0x0a0a16, roughness: 0.4, metalness: 0.6 });
+            const roadMesh = new THREE.Mesh(roadGeo, roadMat);
+            roadMesh.rotation.x = -Math.PI / 2;
+            roadMesh.position.z = -150;
+            roadGroup.add(roadMesh);
+
+            gridHelper1 = new THREE.GridHelper(200, 40, 0x00f3ff, 0x1b1b4b);
+            gridHelper1.position.set(0, 0.02, -100);
+            gridHelper1.scale.x = gameState.roadWidth / 200;
+            roadGroup.add(gridHelper1);
+
+            gridHelper2 = new THREE.GridHelper(200, 40, 0x00f3ff, 0x1b1b4b);
+            gridHelper2.position.set(0, 0.02, -300);
+            gridHelper2.scale.x = gameState.roadWidth / 200;
+            roadGroup.add(gridHelper2);
+
+            const railGeo = new THREE.BoxGeometry(0.4, 0.6, 400);
+            const leftRail = new THREE.Mesh(railGeo, new THREE.MeshBasicMaterial({ color: 0x00f3ff }));
+            leftRail.position.set(-gameState.roadWidth / 2 - 0.2, 0.3, -150);
+            roadGroup.add(leftRail);
+
+            const rightRail = new THREE.Mesh(railGeo, new THREE.MeshBasicMaterial({ color: 0xff0080 }));
+            rightRail.position.set(gameState.roadWidth / 2 + 0.2, 0.3, -150);
+            roadGroup.add(rightRail);
+        }
+
+        // --- 賽博龐克建築 ---
+        function createCityEnvironment() {
+            const boxGeo = new THREE.BoxGeometry(1, 1, 1);
+            const edges = new THREE.EdgesGeometry(boxGeo);
+            for (let i = 0; i < 60; i++) {
+                const isLeft = i % 2 === 0;
+                const width = 4 + Math.random() * 8;
+                const height = 10 + Math.random() * 45;
+                const depth = 4 + Math.random() * 8;
+
+                const mat = new THREE.MeshStandardMaterial({
+                    color: 0x090d24,
+                    emissive: isLeft ? 0x002233 : 0x220018,
+                    roughness: 0.3
+                });
+
+                const building = new THREE.Mesh(boxGeo, mat);
+                building.scale.set(width, height, depth);
+
+                const lineMat = new THREE.LineBasicMaterial({
+                    color: isLeft ? 0x00f3ff : 0xff0080,
+                    transparent: true,
+                    opacity: 0.4
+                });
+                building.add(new THREE.LineSegments(edges, lineMat));
+
+                const xOffset = (gameState.roadWidth / 2) + 6 + Math.random() * 25;
+                building.position.set(isLeft ? -xOffset : xOffset, height / 2, -i * 6 + 20);
+
+                scene.add(building);
+                buildings.push(building);
+            }
+        }
+
+        // --- VR 賽車駕駛艙 ---
+        function createVRCockpit() {
+            cockpitGroup = new THREE.Group();
+            cockpitGroup.position.set(0, 1.35, 0);
+            scene.add(cockpitGroup);
+
+            camera.position.set(0, 0.25, 0.1);
+            cockpitGroup.add(camera);
+
+            const frameMat = new THREE.MeshStandardMaterial({ color: 0x111525, metalness: 0.8, roughness: 0.2 });
+            const neonCyanMat = new THREE.MeshBasicMaterial({ color: 0x00f3ff });
+            const neonPinkMat = new THREE.MeshBasicMaterial({ color: 0xff0080 });
+
+            const dash = new THREE.Mesh(new THREE.BoxGeometry(1.6, 0.35, 0.7), frameMat);
+            dash.position.set(0, -0.35, -0.75);
+            dash.rotation.x = 0.2;
+            cockpitGroup.add(dash);
+
+            const dashTrim = new THREE.Mesh(new THREE.BoxGeometry(1.62, 0.02, 0.02), neonCyanMat);
+            dashTrim.position.set(0, -0.17, -0.42);
+            cockpitGroup.add(dashTrim);
+
+            steeringWheel = new THREE.Group();
+            steeringWheel.position.set(0, -0.12, -0.52);
+            steeringWheel.rotation.x = -0.35;
+            cockpitGroup.add(steeringWheel);
+
+            steeringWheel.add(new THREE.Mesh(new THREE.TorusGeometry(0.18, 0.022, 12, 24), frameMat));
+            steeringWheel.add(new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.05, 0.03), neonPinkMat));
+
+            const pillarGeo = new THREE.CylinderGeometry(0.025, 0.035, 1.1, 8);
+            const leftPillar = new THREE.Mesh(pillarGeo, frameMat);
+            leftPillar.position.set(-0.75, 0.25, -0.55);
+            leftPillar.rotation.set(0.45, 0, -0.2);
+            cockpitGroup.add(leftPillar);
+
+            const rightPillar = new THREE.Mesh(pillarGeo, frameMat);
+            rightPillar.position.set(0.75, 0.25, -0.55);
+            rightPillar.rotation.set(0.45, 0, 0.2);
+            cockpitGroup.add(rightPillar);
+
+            const sideDoorGeo = new THREE.BoxGeometry(0.08, 0.4, 1.8);
+            const leftDoor = new THREE.Mesh(sideDoorGeo, frameMat);
+            leftDoor.position.set(-0.82, -0.3, 0.1);
+            cockpitGroup.add(leftDoor);
+
+            const rightDoor = new THREE.Mesh(sideDoorGeo, frameMat);
+            rightDoor.position.set(0.82, -0.3, 0.1);
+            cockpitGroup.add(rightDoor);
+
+            const rearDeck = new THREE.Mesh(new THREE.BoxGeometry(1.5, 0.2, 0.9), frameMat);
+            rearDeck.position.set(0, -0.25, 1.1);
+            cockpitGroup.add(rearDeck);
+
+            const spoilerWing = new THREE.Mesh(new THREE.BoxGeometry(1.7, 0.04, 0.25), neonPinkMat);
+            spoilerWing.position.set(0, 0.25, 1.45);
+            cockpitGroup.add(spoilerWing);
+
+            const strutL = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.4, 0.15), frameMat);
+            strutL.position.set(-0.5, 0.05, 1.4);
+            cockpitGroup.add(strutL);
+
+            const strutR = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.4, 0.15), frameMat);
+            strutR.position.set(0.5, 0.05, 1.4);
+            cockpitGroup.add(strutR);
+
+            const hood = new THREE.Mesh(new THREE.BoxGeometry(1.4, 0.1, 1.2), frameMat);
+            hood.position.set(0, -0.45, -1.3);
+            cockpitGroup.add(hood);
+        }
+
+        // --- 速度粒子 ---
+        function createSpeedParticles() {
+            const particleCount = 300;
+            const geo = new THREE.BufferGeometry();
+            const positions = new Float32Array(particleCount * 3);
+            for (let i = 0; i < particleCount * 3; i += 3) {
+                positions[i] = (Math.random() - 0.5) * 40;
+                positions[i + 1] = Math.random() * 15;
+                positions[i + 2] = -Math.random() * 150;
+            }
+            geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+            const mat = new THREE.PointsMaterial({ color: 0x00f3ff, size: 0.25, transparent: true, opacity: 0.7 });
+            particles = new THREE.Points(geo, mat);
+            scene.add(particles);
+        }
+
+        // --- 獎勵火花 ---
+        function spawnRewardSparks(position) {
+            const count = 45;
+            const geo = new THREE.BufferGeometry();
+            const positions = new Float32Array(count * 3);
+            const velocities = [];
+
+            for (let i = 0; i < count; i++) {
+                positions[i * 3] = position.x;
+                positions[i * 3 + 1] = position.y;
+                positions[i * 3 + 2] = position.z;
+                const angle = Math.random() * Math.PI * 2;
+                const speed = 0.08 + Math.random() * 0.28;
+                velocities.push({
+                    x: Math.cos(angle) * speed,
+                    y: (Math.random() * 0.25) + 0.05,
+                    z: Math.sin(angle) * speed
+                });
+            }
+
+            geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+            const mat = new THREE.PointsMaterial({
+                color: 0x00ffff, size: 0.35, transparent: true, opacity: 1.0,
+                blending: THREE.AdditiveBlending
+            });
+            const sparkSystem = new THREE.Points(geo, mat);
+            scene.add(sparkSystem);
+            sparkParticles.push({ mesh: sparkSystem, velocities, life: 1.0 });
+        }
+
+        // --- 障礙物與能量球 ---
+        function spawnEntities() {
+            obstacles.forEach(obj => scene.remove(obj));
+            energyOrbs.forEach(obj => scene.remove(obj));
+            obstacles = [];
+            energyOrbs = [];
+
+            const obsGeo = new THREE.BoxGeometry(2.2, 1.4, 1.4);
+            const obsMat = new THREE.MeshStandardMaterial({ color: 0xff0044, emissive: 0xaa0022, roughness: 0.2 });
+            const obsEdges = new THREE.EdgesGeometry(obsGeo);
+            const obsLineMat = new THREE.LineBasicMaterial({ color: 0xffaa00 });
+
+            for (let i = 0; i < 14; i++) {
+                const mesh = new THREE.Mesh(obsGeo, obsMat);
+                mesh.add(new THREE.LineSegments(obsEdges, obsLineMat));
+                resetObstaclePosition(mesh, -60 - i * 24);
+                scene.add(mesh);
+                obstacles.push(mesh);
+            }
+
+            const orbGeo = new THREE.OctahedronGeometry(0.7, 0);
+            const orbMat = new THREE.MeshStandardMaterial({ color: 0x00ffcc, emissive: 0x00aa88, metalness: 0.8 });
+
+            for (let i = 0; i < 6; i++) {
+                const orb = new THREE.Mesh(orbGeo, orbMat);
+                resetOrbPosition(orb, -80 - i * 45);
+                scene.add(orb);
+                energyOrbs.push(orb);
+            }
+        }
+
+        function resetObstaclePosition(mesh, zPos) {
+            const lanes = [-4.2, -1.4, 1.4, 4.2];
+            mesh.position.set(lanes[Math.floor(Math.random() * lanes.length)], 0.7, zPos);
+        }
+
+        function resetOrbPosition(orb, zPos) {
+            const lanes = [-4.2, -1.4, 1.4, 4.2];
+            orb.position.set(lanes[Math.floor(Math.random() * lanes.length)], 1.1, zPos);
+        }
+
+        // --- 開始 / 結束 ---
+        async function startGame() {
+            await initAudio();
+
+            gameState.isPlaying = true;
+            gameState.isPaused = false;
+            gameState.isGameOver = false;
+            gameState.score = 0;
+            gameState.currentSpeed = gameState.baseSpeed;
+            gameState.carX = 0;
+            gameState.targetCarX = 0;
+
+            document.getElementById('menu-overlay').classList.add('hidden');
+            document.getElementById('final-score-box').classList.add('hidden');
+
+            spawnEntities();
+
+            if (audioInitialized && engineSynth) engineSynth.triggerAttack("C2");
+        }
+
+        function triggerGameOver() {
+            if (gameState.isGameOver) return;
+            gameState.isPlaying = false;
+            gameState.isGameOver = true;
+            gameState.currentSpeed = 0;
+
+            playCrashSound();
+            document.getElementById('speed-lines').style.opacity = '0';
+
+            const title = document.getElementById('menu-title');
+            title.textContent = "系統受損 CRASHED";
+            title.classList.remove('neon-text-cyan');
+            title.classList.add('neon-text-pink');
+            document.getElementById('menu-subtitle').textContent = "賽車護盾已耗盡，準備好再次挑戰了嗎？";
+            document.getElementById('final-score').textContent = Math.floor(gameState.score);
+            document.getElementById('final-score-box').classList.remove('hidden');
+            document.getElementById('btn-start').innerHTML = '重新啟動 RETRY <span class="kbd-only">[SPACE]</span>';
+            document.getElementById('menu-overlay').classList.remove('hidden');
+        }
+
+        // --- 事件 ---
+        function gyroHandler(event) {
+            if (!gameState.isGyroEnabled || event.alpha === null) return;
+            gameState.targetLon = -(event.alpha - 180) * 0.8;
+            gameState.targetLat = Math.max(-60, Math.min(70, (event.beta - 45) * 0.8));
+        }
+
+        function enableGyro(btnSpan) {
+            gameState.isGyroEnabled = true;
+            btnSpan.textContent = "體感全景: 開";
+            showToast("體感全景已開啟！轉動手機即可 360° 環顧");
+            window.removeEventListener('deviceorientation', gyroHandler);
+            window.addEventListener('deviceorientation', gyroHandler);
+        }
+
+        function setupEventListeners() {
+            window.addEventListener('resize', onResize);
+            window.addEventListener('orientationchange', () => setTimeout(onResize, 200));
+            if (window.visualViewport) window.visualViewport.addEventListener('resize', onResize);
+
+            // 分頁切到背景時自動暫停
+            document.addEventListener('visibilitychange', () => {
+                if (!gameState.isPlaying) return;
+                if (document.hidden) {
+                    gameState.isPaused = true;
+                    if (engineSynth) engineSynth.triggerRelease();
+                } else {
+                    gameState.isPaused = false;
+                    if (audioInitialized && engineSynth) engineSynth.triggerAttack("C2");
+                }
+            });
+
+            window.addEventListener('keydown', (e) => {
+                if (e.code === 'Space' && !gameState.isPlaying) {
+                    e.preventDefault();
+                    startGame();
+                    return;
+                }
+                if (e.code === 'ArrowLeft' || e.code === 'KeyA') keys.left = true;
+                if (e.code === 'ArrowRight' || e.code === 'KeyD') keys.right = true;
+                if (e.code === 'ArrowUp' || e.code === 'KeyW') keys.up = true;
+                if (e.code === 'ArrowDown' || e.code === 'KeyS') keys.down = true;
+            });
+
+            window.addEventListener('keyup', (e) => {
+                if (e.code === 'ArrowLeft' || e.code === 'KeyA') keys.left = false;
+                if (e.code === 'ArrowRight' || e.code === 'KeyD') keys.right = false;
+                if (e.code === 'ArrowUp' || e.code === 'KeyW') keys.up = false;
+                if (e.code === 'ArrowDown' || e.code === 'KeyS') keys.down = false;
+            });
+
+            // 滑鼠 / 單指拖曳環顧 (使用 Pointer Events 統一處理，並限制單一指標)
+            const dom = renderer.domElement;
+            let dragPointerId = null;
+            const sens = () => (window.matchMedia('(pointer: coarse)').matches ? 0.3 : 0.25);
+
+            dom.addEventListener('pointerdown', (e) => {
+                if (dragPointerId !== null) return;
+                dragPointerId = e.pointerId;
+                gameState.isDragging = true;
+                gameState.dragStartX = e.clientX;
+                gameState.dragStartY = e.clientY;
+                gameState.dragStartLon = gameState.targetLon;
+                gameState.dragStartLat = gameState.targetLat;
+                try { dom.setPointerCapture(e.pointerId); } catch (_) {}
+            });
+
+            dom.addEventListener('pointermove', (e) => {
+                if (!gameState.isDragging || e.pointerId !== dragPointerId) return;
+                const k = sens();
+                gameState.targetLon = gameState.dragStartLon - (e.clientX - gameState.dragStartX) * k;
+                gameState.targetLat = Math.max(-65, Math.min(75, gameState.dragStartLat + (e.clientY - gameState.dragStartY) * k));
+            });
+
+            const endDrag = (e) => {
+                if (e.pointerId !== dragPointerId) return;
+                dragPointerId = null;
+                gameState.isDragging = false;
+            };
+            dom.addEventListener('pointerup', endDrag);
+            dom.addEventListener('pointercancel', endDrag);
+
+            // 觸控按鈕 (多點觸控：可同時按轉向 + 加速)
+            const bindTouchBtn = (id, keyName) => {
+                const btn = document.getElementById(id);
+                btn.addEventListener('pointerdown', (e) => {
+                    e.preventDefault();
+                    keys[keyName] = true;
+                    try { btn.setPointerCapture(e.pointerId); } catch (_) {}
+                });
+                const release = () => { keys[keyName] = false; };
+                btn.addEventListener('pointerup', release);
+                btn.addEventListener('pointercancel', release);
+                btn.addEventListener('lostpointercapture', release);
+                btn.addEventListener('contextmenu', (e) => e.preventDefault());
+            };
+            bindTouchBtn('touch-left', 'left');
+            bindTouchBtn('touch-right', 'right');
+            bindTouchBtn('touch-boost', 'up');
+
+            document.getElementById('btn-start').addEventListener('click', startGame);
+
+            // VR 雙眼分屏
+            document.getElementById('btn-stereo-vr').addEventListener('click', (e) => {
+                gameState.isStereoVR = !gameState.isStereoVR;
+                const span = e.currentTarget.querySelector('span');
+                span.textContent = `VR 雙眼分屏: ${gameState.isStereoVR ? '開' : '關'}`;
+                if (!gameState.isStereoVR) {
+                    renderer.setScissorTest(false);
+                    renderer.setViewport(0, 0, window.innerWidth, window.innerHeight);
+                    onResize();
+                    showToast("已切換為單螢幕全景視角");
+                } else {
+                    onResize();
+                    showToast("已開啟 VR 雙眼立體分屏 (建議橫向 + 全螢幕)");
+                }
+            });
+
+            // 陀螺儀
+            document.getElementById('btn-gyro').addEventListener('click', async (e) => {
+                const btnSpan = e.currentTarget.querySelector('span');
+                if (!gameState.isGyroEnabled) {
+                    if (typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function') {
+                        try {
+                            const permission = await DeviceOrientationEvent.requestPermission();
+                            if (permission === 'granted') enableGyro(btnSpan);
+                            else showToast("陀螺儀權限被拒絕，請使用觸控滑動環顧");
+                        } catch (err) {
+                            showToast("無法啟用陀螺儀，請使用滑鼠或觸控拖曳");
+                        }
+                    } else if ('DeviceOrientationEvent' in window) {
+                        enableGyro(btnSpan);
+                    } else {
+                        showToast("此裝置不支援陀螺儀感測器");
+                    }
+                } else {
+                    gameState.isGyroEnabled = false;
+                    btnSpan.textContent = "體感全景: 關";
+                    showToast("已關閉體感全景控制");
+                }
+            });
+
+            document.getElementById('btn-reset-view').addEventListener('click', () => {
+                gameState.targetLon = 0;
+                gameState.targetLat = 0;
+                showToast("VR 視角已回正");
+            });
+
+            // 全螢幕 (+ 嘗試鎖定橫向)
+            document.getElementById('btn-fs').addEventListener('click', async () => {
+                try {
+                    if (!document.fullscreenElement) {
+                        await document.documentElement.requestFullscreen();
+                        if (screen.orientation && screen.orientation.lock) {
+                            screen.orientation.lock('landscape').catch(() => {});
+                        }
+                    } else {
+                        await document.exitFullscreen();
+                    }
+                } catch (err) {
+                    showToast("此瀏覽器不支援全螢幕，建議使用「安裝」後的 App 模式");
+                }
+            });
+            if (!document.documentElement.requestFullscreen) {
+                document.getElementById('btn-fs').classList.add('hidden');
+            }
+        }
+
+        // --- 攝影機 ---
+        function updateVRCamera() {
+            gameState.lon += (gameState.targetLon - gameState.lon) * 0.12;
+            gameState.lat += (gameState.targetLat - gameState.lat) * 0.12;
+            camera.rotation.order = 'YXZ';
+            camera.rotation.y = THREE.MathUtils.degToRad(gameState.lon);
+            camera.rotation.x = THREE.MathUtils.degToRad(gameState.lat);
+        }
+
+        // --- 主更新 ---
+        function updateGame() {
+            updateVRCamera();
+
+            if (gameState.isPaused) return;
+
+            if (!gameState.isPlaying) {
+                gridHelper1.position.z += 0.2;
+                gridHelper2.position.z += 0.2;
+                if (gridHelper1.position.z > 100) gridHelper1.position.z = -300;
+                if (gridHelper2.position.z > 100) gridHelper2.position.z = -300;
+                return;
+            }
+
+            const targetSpeed = keys.up ? gameState.maxSpeed : (keys.down ? gameState.baseSpeed * 0.5 : gameState.baseSpeed + Math.min(gameState.score * 0.00015, 0.8));
+            gameState.currentSpeed += (targetSpeed - gameState.currentSpeed) * 0.05;
+
+            const speedRatio = (gameState.currentSpeed - gameState.baseSpeed) / (gameState.maxSpeed - gameState.baseSpeed);
+            document.getElementById('speed-lines').style.opacity = Math.max(0, Math.min(0.85, speedRatio));
+            if (audioInitialized && engineSynth) {
+                engineSynth.frequency.setTargetAtTime(55 + gameState.currentSpeed * 45, Tone.now(), 0.1);
+            }
+
+            const moveStep = 0.22;
+            if (keys.left) {
+                gameState.targetCarX -= moveStep;
+                gameState.steerAngle = THREE.MathUtils.lerp(gameState.steerAngle, 0.5, 0.15);
+            } else if (keys.right) {
+                gameState.targetCarX += moveStep;
+                gameState.steerAngle = THREE.MathUtils.lerp(gameState.steerAngle, -0.5, 0.15);
+            } else {
+                gameState.steerAngle = THREE.MathUtils.lerp(gameState.steerAngle, 0, 0.15);
+            }
+
+            gameState.targetCarX = Math.max(-gameState.laneLimit, Math.min(gameState.laneLimit, gameState.targetCarX));
+            gameState.carX += (gameState.targetCarX - gameState.carX) * 0.18;
+
+            cockpitGroup.position.x = gameState.carX;
+            cockpitGroup.rotation.z = (gameState.carX - gameState.targetCarX) * 0.08;
+            steeringWheel.rotation.z = gameState.steerAngle * 1.5;
+
+            gridHelper1.position.z += gameState.currentSpeed;
+            gridHelper2.position.z += gameState.currentSpeed;
+            if (gridHelper1.position.z > 100) gridHelper1.position.z = gridHelper2.position.z - 200;
+            if (gridHelper2.position.z > 100) gridHelper2.position.z = gridHelper1.position.z - 200;
+
+            buildings.forEach(b => {
+                b.position.z += gameState.currentSpeed;
+                if (b.position.z > 30) b.position.z -= 360;
+            });
+
+            const posAttr = particles.geometry.attributes.position;
+            for (let i = 0; i < posAttr.count; i++) {
+                let z = posAttr.getZ(i) + gameState.currentSpeed * 1.8;
+                if (z > 10) z = -150;
+                posAttr.setZ(i, z);
+            }
+            posAttr.needsUpdate = true;
+
+            for (const obs of obstacles) {
+                obs.position.z += gameState.currentSpeed;
+                const dz = Math.abs(obs.position.z);
+                const dx = Math.abs(obs.position.x - gameState.carX);
+                if (dz < 1.3 && dx < 1.5) {
+                    triggerGameOver();
+                    return;
+                }
+                if (obs.position.z > 15) resetObstaclePosition(obs, -320 - Math.random() * 30);
+            }
+
+            energyOrbs.forEach(orb => {
+                orb.position.z += gameState.currentSpeed;
+                orb.rotation.y += 0.05;
+                orb.rotation.x += 0.03;
+
+                const dz = Math.abs(orb.position.z);
+                const dx = Math.abs(orb.position.x - gameState.carX);
+                if (dz < 1.5 && dx < 1.6) {
+                    gameState.score += 250;
+                    playCollectSound();
+                    spawnRewardSparks(orb.position);
+                    showToast("+250 能量充能！", 1200);
+                    resetOrbPosition(orb, -260 - Math.random() * 40);
+                }
+                if (orb.position.z > 15) resetOrbPosition(orb, -260 - Math.random() * 40);
+            });
+
+            for (let i = sparkParticles.length - 1; i >= 0; i--) {
+                const spark = sparkParticles[i];
+                spark.life -= 0.035;
+                if (spark.life <= 0) {
+                    scene.remove(spark.mesh);
+                    spark.mesh.geometry.dispose();
+                    spark.mesh.material.dispose();
+                    sparkParticles.splice(i, 1);
+                    continue;
+                }
+                const pos = spark.mesh.geometry.attributes.position;
+                for (let j = 0; j < pos.count; j++) {
+                    const vel = spark.velocities[j];
+                    pos.setX(j, pos.getX(j) + vel.x);
+                    pos.setY(j, pos.getY(j) + vel.y);
+                    pos.setZ(j, pos.getZ(j) + vel.z + gameState.currentSpeed * 0.3);
+                    vel.y -= 0.012;
+                }
+                pos.needsUpdate = true;
+                spark.mesh.material.opacity = spark.life;
+                spark.mesh.material.color.setHSL(0.5 - (1 - spark.life) * 0.38, 1.0, 0.6);
+            }
+
+            gameState.score += gameState.currentSpeed * 2;
+            document.getElementById('score-display').textContent = String(Math.floor(gameState.score)).padStart(5, '0');
+            document.getElementById('speed-display').textContent = Math.floor(gameState.currentSpeed * 160);
+        }
+
+        // --- 渲染 ---
+        function renderScene() {
+            if (!gameState.isStereoVR) {
+                renderer.render(scene, camera);
+                return;
+            }
+            const width = window.innerWidth;
+            const height = window.innerHeight;
+            const halfWidth = width / 2;
+            const eyeSeparation = 0.035;
+
+            renderer.setScissorTest(true);
+            const origX = camera.position.x;
+            camera.aspect = halfWidth / height;
+            camera.updateProjectionMatrix();
+
+            camera.position.x = origX - eyeSeparation;
+            renderer.setViewport(0, 0, halfWidth, height);
+            renderer.setScissor(0, 0, halfWidth, height);
+            renderer.render(scene, camera);
+
+            camera.position.x = origX + eyeSeparation;
+            renderer.setViewport(halfWidth, 0, halfWidth, height);
+            renderer.setScissor(halfWidth, 0, halfWidth, height);
+            renderer.render(scene, camera);
+
+            camera.position.x = origX;
+        }
+
+        function animate() {
+            requestAnimationFrame(animate);
+            updateGame();
+            renderScene();
+        }
+
+        window.onload = function () {
+            initThreeJS();
+            animate();
+        };
+
+        /* =========================================================
+         * PWA：Service Worker 註冊、安裝提示、離線狀態
+         * ========================================================= */
+        (function setupPWA() {
+            // 1) 註冊 Service Worker (需 https 或 localhost)
+            if ('serviceWorker' in navigator) {
+                window.addEventListener('load', () => {
+                    navigator.serviceWorker.register('./sw.js').then((reg) => {
+                        reg.addEventListener('updatefound', () => {
+                            const nw = reg.installing;
+                            if (!nw) return;
+                            nw.addEventListener('statechange', () => {
+                                if (nw.state === 'installed') {
+                                    if (navigator.serviceWorker.controller) showToast("已有新版本，重新開啟即可更新", 4000);
+                                    else showToast("已可離線遊玩 ✔", 3000);
+                                }
+                            });
+                        });
+                    }).catch((err) => console.warn('Service Worker 註冊失敗:', err));
+                });
+            }
+
+            // 2) 安裝按鈕
+            const btnInstall = document.getElementById('btn-install');
+            let deferredPrompt = null;
+            const isStandalone = window.matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+            const isIOS = /iphone|ipad|ipod/i.test(navigator.userAgent) ||
+                          (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+
+            window.addEventListener('beforeinstallprompt', (e) => {
+                e.preventDefault();
+                deferredPrompt = e;
+                btnInstall.classList.remove('hidden');
+                btnInstall.classList.add('flex');
+            });
+
+            btnInstall.addEventListener('click', async () => {
+                if (deferredPrompt) {
+                    deferredPrompt.prompt();
+                    await deferredPrompt.userChoice;
+                    deferredPrompt = null;
+                    btnInstall.classList.add('hidden');
+                    btnInstall.classList.remove('flex');
+                } else if (isIOS) {
+                    showToast("請點 Safari「分享」→「加入主畫面」", 4500);
+                }
+            });
+
+            window.addEventListener('appinstalled', () => {
+                btnInstall.classList.add('hidden');
+                btnInstall.classList.remove('flex');
+                showToast("安裝完成！可從主畫面啟動", 3000);
+            });
+
+            // iOS Safari 沒有 beforeinstallprompt，仍顯示安裝說明按鈕
+            if (isIOS && !isStandalone) {
+                btnInstall.classList.remove('hidden');
+                btnInstall.classList.add('flex');
+            }
+
+            // 3) 離線 / 上線狀態
+            const badge = document.getElementById('offline-badge');
+            const updateOnline = () => badge.classList.toggle('hidden', navigator.onLine);
+            window.addEventListener('online', () => { updateOnline(); showToast("已恢復網路連線"); });
+            window.addEventListener('offline', () => { updateOnline(); showToast("目前為離線模式，仍可遊玩"); });
+            updateOnline();
+        })();
+    </script>
+</body>
+</html>
